@@ -65,7 +65,7 @@ type Props = {
 
 export type HandOverFocus = { target: "address" | "pill" | null; pill: RefObject<ViewInstance | null> };
 
-export type SwipeAddresses = { offset: SharedValue<number>; from: SharedValue<string>; landed: SharedValue<string>; cursor: SharedValue<string>; span: number; left: BrowserTab | null; right: BrowserTab | null; spoken?: Record<string, string> };
+export type SwipeAddresses = { offset: SharedValue<number>; from: SharedValue<string>; landed: SharedValue<string>; landing: SharedValue<number>; cursor: SharedValue<string>; span: number; left: BrowserTab | null; right: BrowserTab | null; spoken?: Record<string, string> };
 
 const NO_SPOKEN_LINE: Record<string, string> = {};
 
@@ -413,6 +413,8 @@ export function FloatingTabsButton({ tab, order, roles, dark, testID, glass, gly
   const swipeOffset = swipe?.offset ?? null;
   const swipeFrom = swipe?.from ?? null;
   const swipeSpan = swipe?.span ?? 0;
+  const swipeLanding = swipe?.landing ?? null;
+  const swipeCursor = swipe?.cursor ?? null;
   const tabsPress = useMemo(() => {
     const hold = Gesture.LongPress()
       .withTestId(`${testID}Hold`)
@@ -438,11 +440,11 @@ export function FloatingTabsButton({ tab, order, roles, dark, testID, glass, gly
       .onEnd((_event, success) => {
         if (!success) return;
         const swipeLanded = swipeFrom !== null && swipeOffset !== null && swipeFrom.value === tabId && swipeSpan > 0 && Math.abs(Math.abs(swipeOffset.value) - swipeSpan) < 1;
-        if (!swipeLanded && canCutDeckFromTap(tabId)) cutDeckFromTabsTap(tabId);
+        if (!swipeLanded && !swipeLanding?.value && (swipeCursor === null || swipeCursor.value === tabId) && canCutDeckFromTap(tabId)) cutDeckFromTabsTap(tabId);
         else runOnJS(callTabs)(deckTurn.phone.value);
       });
     return Gesture.Race(hold, tap);
-  }, [tabId, testID, callTabs, holdTabs, swipeOffset, swipeFrom, swipeSpan]);
+  }, [tabId, testID, callTabs, holdTabs, swipeOffset, swipeFrom, swipeSpan, swipeLanding, swipeCursor]);
   return (
     <TabsMenuTrigger order={order} onTabsMenu={onTabsMenu}>
       {({ onLongPress, screenReaderActions }) => {

@@ -1145,7 +1145,7 @@ export function switchToNeighbour(id: string, swiped = false) {
 export const swipeToNeighbour = (id: string) => switchToNeighbour(id, true);
 
 const ARRIVAL_COVER_LOST_MS = 400;
-const CUT_ARRIVAL_HELD_MS = 4_000;
+const ANDROID_PICTURE_ARRIVAL_HELD_MS = 1_200;
 let stopArrivalWait: (() => void) | null = null;
 
 function cancelArrivalWait() {
@@ -1171,25 +1171,17 @@ export function arriveAtNeighbour(id: string, onScreen = false) {
   earlyCoverHides.delete(id);
   const cover = `${ARRIVAL_COVER_ID}-${arrivalSeq}`;
   useBrowse.setState({ covered: id, arriving: id, arrivalCover: cover });
-  const waitForDrawn = (): (() => void) =>
-    whenPageCoverHidden(
+  stopArrivalWait = whenPageCoverHidden(
     id,
-    tabSwitchCuts() ? CUT_ARRIVAL_HELD_MS : ARRIVAL_COVER_LOST_MS,
+    Platform.OS === "android" && findTab(currentTabs(), id)?.snapshotFileName ? ANDROID_PICTURE_ARRIVAL_HELD_MS : ARRIVAL_COVER_LOST_MS,
     (reason) => {
       stopArrivalWait = null;
-      const still = useBrowse.getState();
-      if (reason === "lost" && tabSwitchCuts() && still.arriving === id && still.arrivalCover === cover) {
-        labTrace(`PAGELAB arrival ${id} still unconfirmed after ${CUT_ARRIVAL_HELD_MS} ms, its card stays and waits again`);
-        stopArrivalWait = waitForDrawn();
-        return;
-      }
       if (COUNTS_CAPPED_COVERS && reason !== "drawn" && !isPrivateTab(currentTabs(), id) && !useTabs.getState().incognito) countUsage("page_covers_capped");
       const now = useBrowse.getState();
       if (now.arriving === id && now.arrivalCover === cover) useBrowse.setState({ arriving: null, arrivalCover: null, covered: now.covered === id ? null : now.covered });
     },
     cover,
   );
-  stopArrivalWait = waitForDrawn();
   noteTabSwiped(from, id);
 }
 

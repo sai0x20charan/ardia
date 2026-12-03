@@ -55,7 +55,11 @@ export const PageCover = memo(function PageCover({ tab }: { tab: BrowserTab }) {
   const tone = usePageTone(tab.id);
   const [frozen] = useState(() => launchArguments().loadFreeze !== null);
   const [picture] = useState(() => findTab(currentTabs(), tab.id)?.snapshotFileName ?? tab.snapshotFileName);
-  const [needed] = useState(() => frozen || (!destinationCovers(tab.id) && pageCoverNeeded(pageNavigation(tab.id), Boolean(picture) && (WAITS_FOR_PAINT || !arrivalCovers(tab.id)))));
+  const [needed] = useState(() => {
+    const arriving = arrivalCovers(tab.id);
+    if (!WAITS_FOR_PAINT && tabSwitchCuts() && arriving && picture && !frozen) return false;
+    return frozen || (!destinationCovers(tab.id) && pageCoverNeeded(pageNavigation(tab.id), Boolean(picture) && (WAITS_FOR_PAINT || !arriving)));
+  });
   const [atRest] = useState(() => pageAtRest(pageNavigation(tab.id)));
   const [cutsOnDraw] = useState(() => !WAITS_FOR_PAINT && tabSwitchCuts() && pageReportsDrawn());
   const waitsForPaint = WAITS_FOR_PAINT || cutsOnDraw;

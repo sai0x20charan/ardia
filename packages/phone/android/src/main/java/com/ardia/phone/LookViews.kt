@@ -1614,6 +1614,7 @@ class FrostSourceView(context: Context, appContext: AppContext) : ExpoView(conte
         val now = heldNow()
         if (now == heldDrawn) return false
         heldDrawn = now
+        if (now == null && recorder == null) invalidate()
         FrostSources.redrawFrostsOf(this)
         return true
     }
@@ -1860,7 +1861,7 @@ class FrostSourceView(context: Context, appContext: AppContext) : ExpoView(conte
     }
 
     override fun dispatchDraw(canvas: Canvas) {
-        val wanted = canvas.isHardwareAccelerated && width > 0 && height > 0 && !LookSwitch.isOff(context) && FrostSources.anyFrostCanBlur(sourceId)
+        val wanted = canvas.isHardwareAccelerated && width > 0 && height > 0 && !LookSwitch.isOff(context) && heldNow() == null && FrostSources.anyFrostCanBlur(sourceId)
         if (!wanted) {
             if (recorder != null) stopRecording()
             super.dispatchDraw(canvas)

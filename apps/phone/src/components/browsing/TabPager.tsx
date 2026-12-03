@@ -1,6 +1,6 @@
 import { probes } from "../../state/app/launchFlags";
-import { useLayoutEffect, useMemo, useRef } from "react";
-import { Image, StyleSheet, useWindowDimensions, View } from "react-native";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Image, Platform, StyleSheet, useWindowDimensions, View } from "react-native";
 import { Gesture } from "react-native-gesture-handler";
 import Animated, { cancelAnimation, runOnJS, runOnUI, useAnimatedProps, useAnimatedReaction, useAnimatedStyle, useSharedValue, withSequence, withSpring, withTiming, type SharedValue } from "react-native-reanimated";
 import { incomingPose, landedNear, outgoingPose, PAGER, pagerCommitDistance, resolvedOffset, snapTarget } from "../../lib/pagerPhysics";
@@ -17,6 +17,7 @@ import { beginInteraction, INTERACTION_WINDOW_MS } from "../../state/app/interac
 import { carryHeldBarAction, commitBarAction, dropBarAction, takeBarAction, type BarAction } from "../../state/browse/store";
 import { useWarmPicture } from "../../state/tabs/warmPictures";
 import { TabFace, tabsCurve, tabsLayout, tabsMotion, trayMotion, usePageTheme, useReduceMotion, smoothCorners } from "../ui";
+import { PageLoadingPlaceholder } from "./PageLoadingPlaceholder";
 import { UiFrameMark, uiFrameMarkStyle } from "../ui/UiFrameMark";
 
 export type TabPager = {
@@ -25,6 +26,7 @@ export type TabPager = {
   active: SharedValue<number>;
   cursor: SharedValue<string>;
   landed: SharedValue<string>;
+  landing: SharedValue<number>;
   turn: SharedValue<number>;
   panning: SharedValue<number>;
   travel: SharedValue<number>;
@@ -104,9 +106,12 @@ export function isOpenTab(id: string): boolean {
   return id !== "" && (tabs.open.some((tab) => tab.id === id) || tabs.privates.some((tab) => tab.id === id));
 }
 
+const ANDROID_PAGER_SETTLE_MS = 96;
+
 export function useTabPager({ width, dragSpan = width, selectedId, left, right, order, landsEarly = false, onCommit, onHeld, onSequence, onGrab }: Options): TabPager {
   const reduceMotion = useReduceMotion();
   const cuts = tabSwitchCuts();
+  const easesCuts = cuts && Platform.OS === "android" && !reduceMotion;
   const shownId = selectedId ?? "";
   const line = useMemo(() => order ?? [left ?? "", shownId, right ?? ""].filter(Boolean), [order, left, shownId, right]);
   const offset = useSharedValue(0);
@@ -155,6 +160,12 @@ export function useTabPager({ width, dragSpan = width, selectedId, left, right, 
     latchedRight.value = rendered ? rightId.value : besideIn(lineIds.value, at, 1);
   };
 
+  const beginSequence = () => onSequence?.(true);
+  const settleSequence = () => {
+    if (panning.value || (easesCuts && landing.value !== 0) || cursorTurn.value > committedTurn.current) return;
+    onSequence?.(false);
+  };
+
   const rebase = (shown: string, l: string, r: string, ids: readonly string[], w: number) => {
     "worklet";
     const moved = shown !== fromId.value;
@@ -178,11 +189,14 @@ export function useTabPager({ width, dragSpan = width, selectedId, left, right, 
       offset.value = rest === 0 ? resolvedOffset(travel.value, l !== "", r !== "", w) : heldPose(rest, travel.value, w);
       return;
     }
+    const canceledLanding = easesCuts && landing.value !== 0;
+    if (canceledLanding) runOnJS(dropBarAction)(swipeScope(landingTurn.value));
     cancelAnimation(offset);
     landing.value = 0;
     const rest = restOf(cursor.value, shown, l, r, w);
     if (rest !== null) offset.value = rest;
     active.value = cursor.value !== shown ? 1 : 0;
+    if (canceledLanding) runOnJS(settleSequence)();
   };
 
   const settledShown = useRef(shownId);
@@ -207,7 +221,7 @@ export function useTabPager({ width, dragSpan = width, selectedId, left, right, 
     landing.value = 0;
     offset.value = 0;
     active.value = 0;
-  }, [shownId, left, right, line, width]);
+  }, [shownId, left, right, line, width, easesCuts]);
 
   const acknowledge = (lift: number) => {
     "worklet";
@@ -242,12 +256,6 @@ export function useTabPager({ width, dragSpan = width, selectedId, left, right, 
     traceSlice(`swipe ${verdict}:${reason}:${lift}`);
     if (verdict === "accepted") beginInteraction(TAB_SWITCH_PERF, INTERACTION_WINDOW_MS.tabSwitch);
     if (verdict === "refused") settleSequence();
-  };
-
-  const beginSequence = () => onSequence?.(true);
-  const settleSequence = () => {
-    if (panning.value || cursorTurn.value > committedTurn.current) return;
-    onSequence?.(false);
   };
 
   const commit = (from: string, to: string, lift: number, starts: number) => {
@@ -285,8 +293,9 @@ export function useTabPager({ width, dragSpan = width, selectedId, left, right, 
     else commitBarAction(to, held);
   };
 
-  const landedScope = () => swipeScope(cursorTurn.value);
+  const landedScope = () => swipeScope(easesCuts && landing.value !== 0 ? landingTurn.value : cursorTurn.value);
   const landedTarget = () => {
+    if (easesCuts && landing.value !== 0) return (landing.value > 0 ? latchedLeft.value : latchedRight.value) || null;
     const pending = cursorTurn.value;
     if (pending <= committedTurn.current) return null;
     const at = cursor.value;
@@ -328,8 +337,14 @@ export function useTabPager({ width, dragSpan = width, selectedId, left, right, 
   const zeroAt = (lift: number) => {
     "worklet";
     const rest = restOf(cursor.value, fromId.value, leftId.value, rightId.value, span.value);
-    if (rest !== null) offset.value = rest;
     refusedTurn.value = lift;
+    if (rest !== null && easesCuts && offset.value !== rest) {
+      offset.value = withTiming(rest, { duration: ANDROID_PAGER_SETTLE_MS, easing: tabsCurve.easeOut }, (finished) => {
+        if (finished && !panning.value) active.value = cursor.value !== fromId.value ? 1 : 0;
+      });
+      return;
+    }
+    if (rest !== null) offset.value = rest;
     active.value = cursor.value !== fromId.value ? 1 : 0;
   };
 
@@ -337,6 +352,12 @@ export function useTabPager({ width, dragSpan = width, selectedId, left, right, 
     "worklet";
     landing.value = target;
     landingTurn.value = lift;
+    if (easesCuts && target !== 0) {
+      offset.value = withTiming(target * span.value, { duration: ANDROID_PAGER_SETTLE_MS, easing: tabsCurve.easeOut }, (finished) => {
+        if (finished && landingTurn.value === lift) land(target);
+      });
+      return;
+    }
     if (cuts && target !== 0) {
       offset.value = target * span.value;
       land(target);
@@ -370,6 +391,10 @@ export function useTabPager({ width, dragSpan = width, selectedId, left, right, 
       return;
     }
     const from = source.value;
+    if (easesCuts && from === fromId.value) {
+      settleCaught(target, velocity, lift);
+      return;
+    }
     const to = target > 0 ? latchedLeft.value : latchedRight.value;
     const rest = restOf(to, fromId.value, leftId.value, rightId.value, span.value);
     if (rest !== null) {
@@ -430,6 +455,11 @@ export function useTabPager({ width, dragSpan = width, selectedId, left, right, 
       active.value = 1;
       panning.value = 1;
       travel.value = 0;
+      if (easesCuts && landing.value !== 0) {
+        const interrupted = landing.value;
+        offset.value = interrupted * span.value;
+        land(interrupted);
+      }
       landing.value = 0;
       if (!cuts) {
         panStarts.value += 1;
@@ -493,39 +523,56 @@ export function useTabPager({ width, dragSpan = width, selectedId, left, right, 
     return { opacity: outgoingPose(at, span.value, renderedLeft !== "", renderedRight !== "", reduceMotion).dim };
   });
 
-  return { offset, from: fromId, active, cursor, landed, turn, panning, travel, rendered: shownId, renderedLeft, renderedRight, gesture, outgoing, outgoingCorner, dim, grab, track, settleTo, peek, validates, landedTarget, landedScope, refusedTurn };
+  return { offset, from: fromId, active, cursor, landed, landing, turn, panning, travel, rendered: shownId, renderedLeft, renderedRight, gesture, outgoing, outgoingCorner, dim, grab, track, settleTo, peek, validates, landedTarget, landedScope, refusedTurn };
 }
 
-type NeighbourProps = { pager: TabPager; tab: BrowserTab; side: -1 | 0 | 1; width: number; statusHeight: number; statusOver?: boolean; hasLeft: boolean; hasRight: boolean; coverId?: string };
+type NeighbourProps = { pager: TabPager; tab: BrowserTab; side: -1 | 0 | 1; inner?: string; width: number; statusHeight: number; statusOver?: boolean; hasLeft: boolean; hasRight: boolean; coverId?: string };
 
-export function PagerNeighbour({ pager, tab, side, width, statusHeight, statusOver = false, hasLeft, hasRight, coverId }: NeighbourProps) {
+export function PagerNeighbour({ pager, tab, side, inner, width, statusHeight, statusOver = false, hasLeft, hasRight, coverId }: NeighbourProps) {
   const theme = usePageTheme();
   const tone = usePageTone(tab.id);
-  const { offset, from, cursor, rendered, renderedLeft, renderedRight } = pager;
+  const { offset, from, cursor, rendered, renderedLeft, renderedRight, panning, travel } = pager;
   const reduceMotion = useReduceMotion();
   const cuts = tabSwitchCuts();
   const arrived = side === 0;
+  const viewport = useWindowDimensions();
+  const warm = useWarmPicture(tab, viewport, cuts && !probes("warm"));
+  const androidCut = cuts && Platform.OS === "android";
+  const latestPicture = warm ?? (tab.snapshotFileName ? { uri: tab.snapshotFileName, frame: null } : null);
+  const preview = useRef(latestPicture);
+  if (!arrived) preview.current = latestPicture;
+  const picture = arrived ? (preview.current ?? latestPicture) : latestPicture;
+  const coverName = arrived ? coverId : undefined;
+  const [nativeFace, setNativeFace] = useState({ coverName, revision: 0 });
+  if (androidCut && nativeFace.coverName !== coverName) {
+    setNativeFace({ coverName, revision: nativeFace.revision + (nativeFace.coverName === undefined ? 0 : 1) });
+  }
+  const [loadedPicture, setLoadedPicture] = useState<{ uri: string; revision: number } | null>(null);
+  const drawsPicture = picture !== null && loadedPicture?.uri === picture.uri && loadedPicture.revision === nativeFace.revision;
   const style = useAnimatedStyle(() => {
+    if (inner !== undefined && side !== 0) {
+      const pose = aheadPose(side, tab.id, inner, cursor.value, panning.value, travel.value, width);
+      return { opacity: pose.shown ? 1 : 0, transform: [{ translateX: pose.x }] };
+    }
     const at = settledOffset(from.value, rendered, cursor.value, offset.value, renderedLeft, renderedRight, width);
     if (arrived && cuts) {
       const pose = outgoingPose(at, width, hasLeft, hasRight, reduceMotion);
-      return { opacity: 1, transform: [{ translateX: pose.x }, { scale: pose.scale }] };
+      return { opacity: androidCut && picture === null ? 0 : 1, transform: [{ translateX: pose.x }, { scale: pose.scale }] };
     }
     if (arrived) return { opacity: 1, transform: [{ translateX: withTiming(0, { duration: tabsMotion.pagerArrive, easing: tabsCurve.easeOut }) }] };
     const pose = incomingPose(side, at, width, hasLeft, hasRight, reduceMotion);
     return { opacity: pose.opacity, transform: [{ translateX: pose.x }] };
   });
   const shadowStyle = useAnimatedStyle(() => {
-    if (arrived) return { opacity: 0, transform: [{ translateX: 0 }] };
+    if (arrived || inner !== undefined) return { opacity: 0, transform: [{ translateX: 0 }] };
     const at = settledOffset(from.value, rendered, cursor.value, offset.value, renderedLeft, renderedRight, width);
     const pose = incomingPose(side, at, width, hasLeft, hasRight, reduceMotion);
     return { opacity: pose.shadow, transform: [{ translateX: pose.x }] };
   });
   const shown = display(tab.url);
-  const viewport = useWindowDimensions();
-  const warm = useWarmPicture(tab, viewport, cuts && !probes("warm"));
-  const faceTab = cuts && !warm && tab.snapshotFileName ? { ...tab, snapshotFileName: null } : tab;
+  const faceTab = cuts && (inner !== undefined || !warm) && tab.snapshotFileName ? { ...tab, snapshotFileName: null } : tab;
   const faceShown = useAnimatedStyle(() => {
+    if (inner !== undefined) return { opacity: cursor.value === tab.id ? 1 : 0 };
     const at = settledOffset(from.value, rendered, cursor.value, offset.value, renderedLeft, renderedRight, width);
     return { opacity: landedFaceShown(side, at, width) ? 1 : 0 };
   });
@@ -533,14 +580,19 @@ export function PagerNeighbour({ pager, tab, side, width, statusHeight, statusOv
   return (
     <>
       <Animated.View testID="pagerEdgeShadow" pointerEvents="none" importantForAccessibility="no-hide-descendants" accessibilityElementsHidden style={[styles.edge, { top: cornerRadius * 0.6, bottom: cornerRadius * 0.6 }, edge, shadowStyle]} />
-      <Animated.View testID={arrived ? "pagerArrival" : undefined} nativeID={arrived ? coverId : undefined} collapsable={false} style={[StyleSheet.absoluteFill, styles.card, { backgroundColor: theme.canvas }, style]} pointerEvents={arrived && cuts && !warm ? "auto" : "none"} importantForAccessibility={"no-hide-descendants"} accessibilityElementsHidden={true}>
+      <Animated.View key={nativeFace.revision} testID={arrived ? "pagerArrival" : inner !== undefined ? "pagerAhead" : undefined} nativeID={coverName} collapsable={false} style={[StyleSheet.absoluteFill, styles.card, { backgroundColor: theme.canvas }, style]} pointerEvents={arrived && cuts && !androidCut && !warm ? "auto" : "none"} importantForAccessibility={"no-hide-descendants"} accessibilityElementsHidden={true}>
         {statusOver ? null : <View style={{ height: statusHeight, backgroundColor: tone?.top ?? theme.canvas }} />}
-        <View style={styles.body}>
+        {androidCut ? null : <View style={styles.body}>
           <TabFace tab={faceTab} title={tab.title || shown.host} host={shown.host} tone={tone?.top ?? null} roles={theme} />
-        </View>
-        {warm ? <Image testID="pagerWarmPicture" source={{ uri: warm.uri }} fadeDuration={0} style={[styles.warm, { left: warm.frame.x, top: warm.frame.y, width: warm.frame.width, height: warm.frame.height }]} /> : null}
+        </View>}
+        {arrived && androidCut && picture && !drawsPicture ? <PageLoadingPlaceholder tab={tab} /> : null}
+        {androidCut && picture ? (
+          <Image key={picture.uri} testID={picture.frame ? "pagerWarmPicture" : "pagerSavedPicture"} source={{ uri: picture.uri }} resizeMethod="scale" fadeDuration={0} onLoad={() => setLoadedPicture({ uri: picture.uri, revision: nativeFace.revision })}
+            style={picture.frame ? [styles.warm, { left: picture.frame.x, top: picture.frame.y, width: picture.frame.width, height: picture.frame.height }] : styles.body} />
+        ) : null}
+        {!androidCut && inner === undefined && warm ? <Image testID="pagerWarmPicture" source={{ uri: warm.uri }} fadeDuration={0} style={[styles.warm, { left: warm.frame.x, top: warm.frame.y, width: warm.frame.width, height: warm.frame.height }]} /> : null}
         {statusOver ? <View testID="pagerStatusStrip" style={[styles.statusOver, { height: statusHeight, backgroundColor: tone?.top ?? theme.pageSurface }]} /> : null}
-        {cuts && !arrived ? <UiFrameMark testID="pagerFaceMark" markWhenShown={`dest-face:${tab.id}`} style={[uiFrameMarkStyle, faceShown]} /> : null}
+        {cuts && !arrived ? <UiFrameMark testID={inner === undefined ? "pagerFaceMark" : "pagerAheadMark"} markWhenShown={`dest-face:${tab.id}`} style={[uiFrameMarkStyle, faceShown]} /> : null}
       </Animated.View>
     </>
   );
@@ -553,36 +605,14 @@ export function aheadPose(side: -1 | 1, id: string, inner: string, cursor: strin
   return { shown: false, x: side * width };
 }
 
-type AheadProps = { pager: TabPager; tab: BrowserTab; side: -1 | 1; inner: string; width: number; statusHeight: number; statusOver?: boolean };
-
-export function PagerAhead({ pager, tab, side, inner, width, statusHeight, statusOver = false }: AheadProps) {
-  const theme = usePageTheme();
-  const tone = usePageTone(tab.id);
-  const { cursor, panning, travel } = pager;
-  const style = useAnimatedStyle(() => {
-    const pose = aheadPose(side, tab.id, inner, cursor.value, panning.value, travel.value, width);
-    return { opacity: pose.shown ? 1 : 0, transform: [{ translateX: pose.x }] };
-  }, [side, tab.id, inner, width]);
-  const faceShown = useAnimatedStyle(() => ({ opacity: cursor.value === tab.id ? 1 : 0 }), [tab.id]);
-  const shown = display(tab.url);
-  const face = tab.snapshotFileName ? { ...tab, snapshotFileName: null } : tab;
-  return (
-    <Animated.View testID="pagerAhead" collapsable={false} style={[StyleSheet.absoluteFill, styles.card, { backgroundColor: theme.canvas }, style]} pointerEvents="none" importantForAccessibility="no-hide-descendants" accessibilityElementsHidden>
-      {statusOver ? null : <View style={{ height: statusHeight, backgroundColor: tone?.top ?? theme.canvas }} />}
-      <View style={styles.body}>
-        <TabFace tab={face} title={tab.title || shown.host} host={shown.host} tone={tone?.top ?? null} roles={theme} />
-      </View>
-      {statusOver ? <View style={[styles.statusOver, { height: statusHeight, backgroundColor: tone?.top ?? theme.pageSurface }]} /> : null}
-      <UiFrameMark testID="pagerAheadMark" markWhenShown={`dest-face:${tab.id}`} style={[uiFrameMarkStyle, faceShown]} />
-    </Animated.View>
-  );
-}
-
 const EDGE_SHADOW_STOPS = ["rgba(0,0,0,0)", "rgba(0,0,0,0.08)", "rgba(0,0,0,0.26)"];
 const EDGE_SHADOW_LEADING = `linear-gradient(to right, ${EDGE_SHADOW_STOPS.join(", ")})`;
 const EDGE_SHADOW_TRAILING = `linear-gradient(to left, ${EDGE_SHADOW_STOPS.join(", ")})`;
 
-const swipeScope = (turn: number) => `swipe:${turn}`;
+function swipeScope(turn: number) {
+  "worklet";
+  return `swipe:${turn}`;
+}
 
 const TAB_SWITCH_PERF = "tab switch";
 
